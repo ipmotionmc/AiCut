@@ -1,5 +1,12 @@
 # @iplex/aicut-core
 
+## 0.9.0
+
+### Minor Changes
+
+- afbdfe3: Audio tracks. `editor.addSource({ kind: "audio", … })` now places the file on an audio track; every audio track plays on top of the video's own sound in the HTML5 and canvas engines, shows a waveform on the timeline, and is mixed into the ts-backend export. Audio past the last video clip extends the project (black frames). The WebCodecs engine still has no sound.
+- afbdfe3: Browser export. `exportProject(project, { signal, onProgress })` from the new `@iplex/aicut-core/export` (or `@iplex/aicut-react/export`) entry renders a project to an H.264/AAC MP4 with WebCodecs — no backend. Files are read with range requests and closed as soon as their clips end, so memory follows the clips on screen, not the number of sources. `canExportProject()` tells whether the browser can encode it.
+
 ## 0.8.6
 
 ### Patch Changes

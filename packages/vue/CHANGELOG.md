@@ -1,5 +1,17 @@
 # @iplex/aicut-vue
 
+## 0.9.0
+
+### Minor Changes
+
+- afbdfe3: Audio tracks. `editor.addSource({ kind: "audio", … })` now places the file on an audio track; every audio track plays on top of the video's own sound in the HTML5 and canvas engines, shows a waveform on the timeline, and is mixed into the ts-backend export. Audio past the last video clip extends the project (black frames). The WebCodecs engine still has no sound.
+
+### Patch Changes
+
+- Updated dependencies [afbdfe3]
+- Updated dependencies [afbdfe3]
+  - @iplex/aicut-core@0.9.0
+
 ## 0.8.6
 
 ### Patch Changes
