@@ -407,6 +407,7 @@ export function Timeline({
       pxPerSec: editor.getScale(),
       selectedClipId: editor.getSelection(),
       snap: editor.getSnap(),
+      locale: editor.getLocale(),
       keyframesEnabled: editor.isKeyframesEnabled(),
       selectedKeyframe: editor.getSelectedKeyframe(),
       onSeek: (t) => editor.seek(t),
@@ -432,6 +433,7 @@ export function Timeline({
       // var flip on an ancestor doesn't invalidate it. Push the new
       // theme through `Timeline.setTheme`, which schedules a redraw.
       editor.on("themeChange", ({ theme }) => timeline.setTheme(theme)),
+      editor.on("localeChange", ({ locale }) => timeline.setLocale(locale)),
       editor.on("selectionChange", ({ clipId }) => timeline.setSelection(clipId)),
       editor.on("snapChange", ({ snap }) => timeline.setSnap(snap)),
       editor.on("keyframeSelectionChange", ({ target }) =>
