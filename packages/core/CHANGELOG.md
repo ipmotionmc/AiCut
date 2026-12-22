@@ -1,5 +1,11 @@
 # @iplex/aicut-core
 
+## 0.9.2
+
+### Patch Changes
+
+- 61e23be: Browser export is faster on remote files: the next three clips are opened before they are reached, and clips cut from the same file share it. Cancelling an export no longer waits for reads in flight.
+
 ## 0.9.1
 
 ## 0.9.0
