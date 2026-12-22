@@ -29,6 +29,7 @@ interface OpenFile {
 export class MediaPool {
   private sources: Map<string, MediaSource>;
   private open = new Map<string, { file: Promise<OpenFile>; users: number }>();
+  private closing = new AbortController();
 
   constructor(sources: MediaSource[]) {
     this.sources = new Map(sources.map((s) => [s.id, s]));
@@ -39,7 +40,7 @@ export class MediaPool {
     if (!entry) {
       const src = this.sources.get(sourceId);
       if (!src) throw new Error(`Missing source ${sourceId}`);
-      entry = { file: openFile(src), users: 0 };
+      entry = { file: openFile(src, this.closing.signal), users: 0 };
       this.open.set(sourceId, entry);
     }
     entry.users += 1;
@@ -53,27 +54,34 @@ export class MediaPool {
     void entry.file.then((f) => f.input.dispose(), () => {});
   }
 
+  /** Close everything at once, failing reads that are still in flight. */
   destroy(): void {
-    for (const { file } of this.open.values()) {
-      void file.then((f) => f.input.dispose(), () => {});
-    }
+    this.closing.abort();
     this.open.clear();
   }
 }
 
-async function openFile(src: MediaSource): Promise<OpenFile> {
+async function openFile(
+  src: MediaSource,
+  closing: AbortSignal,
+): Promise<OpenFile> {
   const label = src.name ?? src.id;
   const source = src.url.startsWith("blob:")
-    ? new BlobSource(await (await fetch(src.url)).blob())
+    ? new BlobSource(await (await fetch(src.url, { signal: closing })).blob())
     : new UrlSource(src.url, {
         maxCacheSize: MAX_CACHE_BYTES,
+        // Picture and sound of this clip plus a later clip of the same file
+        // each read at their own position.
+        parallelism: 4,
         // The preview's <video> loads the same URL without an Origin; a
         // cached copy of that response has no CORS headers and would be
         // refused here.
         requestInit: { cache: "no-store" },
         getRetryDelay: (attempts) => (attempts < 3 ? 0.5 * 2 ** attempts : null),
       });
+  closing.throwIfAborted();
   const input = new Input({ source, formats: ALL_FORMATS });
+  closing.addEventListener("abort", () => input.dispose(), { once: true });
   try {
     const [video, audio] = await Promise.all([
       input.getPrimaryVideoTrack(),
@@ -95,15 +103,41 @@ async function openFile(src: MediaSource): Promise<OpenFile> {
   }
 }
 
+/**
+ * Runs an async generator one step ahead, so that a reader opened early has
+ * its first value waiting by the time it is needed.
+ */
+class Ahead<T> {
+  private pending: Promise<IteratorResult<T, void>>;
+
+  constructor(private source: AsyncGenerator<T, void, unknown>) {
+    this.pending = this.pull();
+  }
+
+  async next(): Promise<IteratorResult<T, void>> {
+    const result = await this.pending;
+    if (!result.done) this.pending = this.pull();
+    return result;
+  }
+
+  /** Stop, handing back the value nobody asked for. */
+  async close(discard: (value: T) => void = () => {}): Promise<void> {
+    const result = await this.pending.catch(() => null);
+    if (result && !result.done) discard(result.value);
+    await this.source.return();
+  }
+
+  private pull(): Promise<IteratorResult<T, void>> {
+    const step = this.source.next();
+    // A failure surfaces when the value is asked for, not before.
+    step.catch(() => {});
+    return step;
+  }
+}
+
 /** Pulls one clip's frames in order, one per requested output frame. */
 export class FrameReader {
-  private frames: AsyncGenerator<VideoSample | null, void, unknown> | null;
-
-  private constructor(
-    frames: AsyncGenerator<VideoSample | null, void, unknown> | null,
-  ) {
-    this.frames = frames;
-  }
+  private constructor(private frames: Ahead<VideoSample | null> | null) {}
 
   /** `offsets`: ascending file timestamps in seconds — the same clock as
    *  `<video>.currentTime`, so clip in / out points mean the same thing. */
@@ -115,7 +149,7 @@ export class FrameReader {
     const { video } = await pool.acquire(sourceId);
     return new FrameReader(
       video
-        ? new VideoSampleSink(video).samplesAtTimestamps(offsets)
+        ? new Ahead(new VideoSampleSink(video).samplesAtTimestamps(offsets))
         : null,
     );
   }
@@ -126,7 +160,7 @@ export class FrameReader {
   }
 
   async close(): Promise<void> {
-    await this.frames?.return();
+    await this.frames?.close((sample) => sample?.close());
   }
 }
 
@@ -139,7 +173,7 @@ export class SoundReader {
   private done = false;
 
   private constructor(
-    private buffers: AsyncGenerator<WrappedAudioBuffer, void, unknown> | null,
+    private buffers: Ahead<WrappedAudioBuffer> | null,
   ) {}
 
   static async create(
@@ -152,7 +186,7 @@ export class SoundReader {
     const start = Math.max(0, from - PAD_SEC);
     return new SoundReader(
       audio
-        ? new AudioBufferSink(audio).buffers(start, to + PAD_SEC)
+        ? new Ahead(new AudioBufferSink(audio).buffers(start, to + PAD_SEC))
         : null,
     );
   }
@@ -195,7 +229,7 @@ export class SoundReader {
   }
 
   async close(): Promise<void> {
-    await this.buffers?.return();
+    await this.buffers?.close();
   }
 }
 

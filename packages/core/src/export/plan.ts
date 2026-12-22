@@ -45,6 +45,14 @@ export function visibleClips(project: Project, timeMs: Ms): Clip[] {
   return clips;
 }
 
+/** Index of the first output frame on which `clip` is visible. */
+export function firstFrameOf(clip: Clip, fps: number): number {
+  let frame = Math.max(0, Math.floor((clip.start / 1000) * fps) - 1);
+  // Same comparison as `visibleClips`, so the two can't disagree by one.
+  while ((frame / fps) * 1000 < clip.start) frame++;
+  return frame;
+}
+
 export function videoTracks(project: Project): Track[] {
   return project.tracks.filter((t) => t.kind === "video" && t.clips.length > 0);
 }
