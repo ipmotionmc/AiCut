@@ -67,6 +67,11 @@
       "import": "./dist/playback/webcodecs/index.js",
       "require": "./dist/playback/webcodecs/index.cjs"
     },
+    "./export": {
+      "types": "./dist/export/index.d.ts",
+      "import": "./dist/export/index.js",
+      "require": "./dist/export/index.cjs"
+    },
     "./styles.css": "./styles/theme.css",
     "./lighting-v3.css": "./styles/lighting-v3.css"
   },
@@ -83,6 +88,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "mediabunny": "1.66.5",
     "mp4box": "^2.4.1",
     "three": "^0.159.0"
   },

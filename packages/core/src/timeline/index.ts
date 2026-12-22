@@ -9,6 +9,7 @@ import {
 } from "../model.js";
 import type { Clip, Ms, Project } from "../types.js";
 import { ThumbnailRibbon } from "../ui/thumbnails.js";
+import { Waveforms } from "../ui/waveforms.js";
 import {
   drawAll,
   type DrawState,
@@ -199,6 +200,7 @@ export class Timeline {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private thumbs: ThumbnailRibbon;
+  private waveforms: Waveforms;
   private hiddenHost: HTMLDivElement;
   private toolbarEl: HTMLDivElement | null = null;
   /**
@@ -362,6 +364,8 @@ export class Timeline {
       this.scheduleRender(),
     );
     this.thumbs.syncSources(this.project.sources);
+    this.waveforms = new Waveforms(() => this.scheduleRender());
+    this.waveforms.syncSources(this.project.sources);
 
     this.contextMenu = new ClipContextMenu(this.root);
 
@@ -388,6 +392,7 @@ export class Timeline {
   setProject(p: Project): void {
     this.project = normalizeProject(p);
     this.thumbs.syncSources(this.project.sources);
+    this.waveforms.syncSources(this.project.sources);
     this.scheduleRender();
   }
 
@@ -547,6 +552,7 @@ export class Timeline {
     this.resizeObs?.disconnect();
     this.contextMenu.destroy();
     this.thumbs.destroy();
+    this.waveforms.destroy();
     this.root.innerHTML = "";
     this.root.classList.remove("aicut-timeline-canvas");
     if (this.opts.toolbar) {
@@ -700,6 +706,7 @@ export class Timeline {
   private buildDrawState(): DrawState {
     return {
       project: this.project,
+      waveforms: this.waveforms,
       pxPerSec: this.pxPerSec,
       scrollLeft: this.scrollLeft,
       scrollTop: this.scrollTop,

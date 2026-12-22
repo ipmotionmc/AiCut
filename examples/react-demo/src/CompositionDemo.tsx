@@ -52,6 +52,7 @@ import {
   type Theme,
   type Locale,
 } from "@iplex/aicut-react";
+import { canExportProject, exportProject } from "@iplex/aicut-react/export";
 import "@iplex/aicut-core/styles.css";
 
 const SAMPLE_URL =
@@ -123,13 +124,14 @@ const THEME_DARK: Theme = {
 
 interface MediaAsset {
   id: string;
+  kind: "video" | "audio";
   name: string;
   url: string;
   durationMs?: number;
 }
 
 const SEED_ASSETS: MediaAsset[] = [
-  { id: "asset-sample", name: "sample.mp4", url: SAMPLE_URL, durationMs: 5000 },
+  { id: "asset-sample", kind: "video", name: "sample.mp4", url: SAMPLE_URL, durationMs: 5000 },
 ];
 
 export function CompositionDemo(): ReactElement {
@@ -221,6 +223,7 @@ function MediaList({ assets, onAdd }: MediaListProps): ReactElement {
     const url = URL.createObjectURL(file);
     const asset: MediaAsset = {
       id: createId("asset"),
+      kind: file.type.startsWith("audio/") ? "audio" : "video",
       name: file.name,
       url,
     };
@@ -228,6 +231,16 @@ function MediaList({ assets, onAdd }: MediaListProps): ReactElement {
   };
 
   const dropOntoTimeline = (asset: MediaAsset): void => {
+    if (asset.kind === "audio") {
+      // The editor puts it on an audio track and fills in the duration.
+      editor.addSource({
+        id: createId("src"),
+        url: asset.url,
+        kind: "audio",
+        name: asset.name,
+      });
+      return;
+    }
     const project = editor.getProject();
     const sourceId = createId("src");
     const clipId = createId("clip");
@@ -293,7 +306,7 @@ function MediaList({ assets, onAdd }: MediaListProps): ReactElement {
       <label className="composition-media-upload">
         <input
           type="file"
-          accept="video/*"
+          accept="video/*,audio/*"
           style={{ display: "none" }}
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -324,28 +337,52 @@ function RightColumn(): ReactElement {
 function ExportBar(): ReactElement {
   const editor = useEditor();
   const [status, setStatus] = useState<string>("");
-  const hasClips = useEditorState((e) => {
-    return e.getProject().tracks.some((t) => t.clips.length > 0);
-  });
+  const [running, setRunning] = useState<AbortController | null>(null);
+  const hasVideo = useEditorState((e) =>
+    e.getProject().tracks.some((t) => t.kind === "video" && t.clips.length > 0),
+  );
+
+  const run = async (): Promise<void> => {
+    const abort = new AbortController();
+    setRunning(abort);
+    try {
+      if (!(await canExportProject())) {
+        setStatus("This browser can't export.");
+        return;
+      }
+      const startedAt = performance.now();
+      const result = await exportProject(editor.getProject(), {
+        signal: abort.signal,
+        onProgress: (p) => setStatus(`Exporting ${Math.floor(p * 100)}%`),
+      });
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "aicut-export.mp4";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+      const mb = (result.blob.size / 1e6).toFixed(1);
+      setStatus(`Done in ${sec}s, ${mb} MB`);
+    } catch (err) {
+      setStatus(
+        abort.signal.aborted ? "Cancelled" : `Export failed: ${String(err)}`,
+      );
+    } finally {
+      setRunning(null);
+    }
+  };
+
   return (
     <div className="composition-export-bar">
       <button
         type="button"
         className="composition-export-button"
         data-testid="composition-export"
-        disabled={!hasClips}
-        onClick={() => {
-          editor.requestExport();
-          setStatus("Exported project JSON (see console).");
-          setTimeout(() => setStatus(""), 1800);
-          // eslint-disable-next-line no-console
-          console.log(
-            "[composition demo] export requested",
-            JSON.stringify(editor.getProject(), null, 2),
-          );
-        }}
+        disabled={!hasVideo}
+        onClick={() => (running ? running.abort() : void run())}
       >
-        Export
+        {running ? "Cancel" : "Export"}
       </button>
       {status ? <span className="composition-export-hint">{status}</span> : null}
     </div>

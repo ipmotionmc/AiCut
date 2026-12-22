@@ -1,5 +1,6 @@
 import { getEffectiveTransform } from "../keyframes/index.js";
 import type { Clip, Ms, Project } from "../types.js";
+import { AudioTrackPlayer, hasAudioAt } from "./audio-tracks.js";
 import type {
   PlaybackEngine,
   PlaybackEngineFactory,
@@ -20,7 +21,8 @@ import type {
  * track 0 (the panel's first row) on top — highest z-index, same
  * convention as the canvas compositor and the ffmpeg export. Audio
  * policy: only the primary (track 0 = top layer) stays unmuted so
- * stacked playbacks don't double-pitch. When
+ * stacked playbacks don't double-pitch; `kind: "audio"` tracks all
+ * play on top of it (see `AudioTrackPlayer`). When
  * the flag is off (default) behaviour matches the historical single-
  * clip preview — only track `0`'s active clip paints.
  *
@@ -46,6 +48,7 @@ export class HtmlVideoEngine implements PlaybackEngine {
   private mount: HTMLDivElement;
   private sources = new Map<string, SourceState>();
   private project: Project;
+  private audio: AudioTrackPlayer;
   /** trackId → currently-active clipId on that track. PiP off keeps
    *  only the first entry; PiP on holds one per video track. */
   private activeByTrack = new Map<string, string>();
@@ -68,6 +71,10 @@ export class HtmlVideoEngine implements PlaybackEngine {
   constructor(opts: PlaybackEngineOptions) {
     this.host = opts.host;
     this.project = opts.project;
+    this.audio = new AudioTrackPlayer(opts.project, {
+      onError: (err) => this.onError?.(err),
+      onSourceMetadata: (id, ms) => this.onSourceMetadata?.(id, ms),
+    });
     this.mount = document.createElement("div");
     this.mount.className = "aicut-preview";
     Object.assign(this.mount.style, {
@@ -84,7 +91,9 @@ export class HtmlVideoEngine implements PlaybackEngine {
   setProject(next: Project): void {
     this.project = next;
     this.syncSources();
+    this.audio.setProject(next);
     this.refreshActive();
+    this.audio.sync(this.timeMs, this.playing);
   }
 
   setPictureInPictureEnabled(enabled: boolean): void {
@@ -101,7 +110,10 @@ export class HtmlVideoEngine implements PlaybackEngine {
     if (this.totalDuration() <= 0) return;
     // If no clip currently overlaps the playhead, snap forward to the
     // next clip's start so the user gets immediate playback.
-    if (this.activeByTrack.size === 0) {
+    if (
+      this.activeByTrack.size === 0 &&
+      !hasAudioAt(this.project, this.timeMs)
+    ) {
       const next = this.nextClipAfterTime(this.timeMs);
       if (!next) return;
       this.timeMs = next.start;
@@ -109,6 +121,8 @@ export class HtmlVideoEngine implements PlaybackEngine {
     }
     this.playAllActive();
     this.playing = true;
+    // Synchronous so the element starts inside the user's gesture.
+    this.audio.sync(this.timeMs, true, true);
     this.startTickLoop();
   }
 
@@ -117,6 +131,7 @@ export class HtmlVideoEngine implements PlaybackEngine {
     this.playing = false;
     this.stopTickLoop();
     this.pauseAllActive();
+    this.audio.sync(this.timeMs, false);
   }
 
   isPlaying(): boolean {
@@ -136,6 +151,7 @@ export class HtmlVideoEngine implements PlaybackEngine {
     const clamped = Math.max(0, Math.min(timeMs, total));
     this.timeMs = clamped;
     this.refreshActive();
+    this.audio.sync(clamped, this.playing, true);
     this.onTimeUpdate?.(clamped);
   }
 
@@ -352,6 +368,7 @@ export class HtmlVideoEngine implements PlaybackEngine {
   }
 
   destroy(): void {
+    this.audio.destroy();
     this.stopTickLoop();
     if (this.transformRaf != null) {
       cancelAnimationFrame(this.transformRaf);
@@ -570,11 +587,10 @@ export class HtmlVideoEngine implements PlaybackEngine {
     return null;
   }
 
-  /** Earliest clip starting at-or-after `timeMs` across all video tracks. */
+  /** Earliest clip starting at-or-after `timeMs` across all tracks. */
   private nextClipAfterTime(timeMs: Ms): Clip | null {
     let best: Clip | null = null;
     for (const t of this.project.tracks) {
-      if (t.kind !== "video") continue;
       for (const c of t.clips) {
         if (c.start >= timeMs && (!best || c.start < best.start)) best = c;
       }
@@ -582,11 +598,10 @@ export class HtmlVideoEngine implements PlaybackEngine {
     return best;
   }
 
-  /** Max clip end across all video tracks. */
+  /** Max clip end across all tracks. */
   private totalDuration(): Ms {
     let max = 0;
     for (const t of this.project.tracks) {
-      if (t.kind !== "video") continue;
       for (const c of t.clips) {
         const e = c.start + (c.out - c.in);
         if (e > max) max = e;
@@ -643,7 +658,10 @@ export class HtmlVideoEngine implements PlaybackEngine {
     }
     // If there's no primary clip after re-resolution, the project has
     // run out of footage — bail.
-    if (this.activeByTrack.size === 0) {
+    if (
+      this.activeByTrack.size === 0 &&
+      !hasAudioAt(this.project, this.timeMs)
+    ) {
       const nextStart = this.nextClipAfterTime(this.timeMs);
       if (nextStart) {
         this.timeMs = nextStart.start;
@@ -654,6 +672,7 @@ export class HtmlVideoEngine implements PlaybackEngine {
         return;
       }
     }
+    this.audio.sync(this.timeMs, true);
     this.onTimeUpdate?.(this.timeMs);
   }
 }

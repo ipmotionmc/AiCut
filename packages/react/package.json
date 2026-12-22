@@ -62,6 +62,11 @@
       "types": "./dist/webcodecs.d.ts",
       "import": "./dist/webcodecs.js",
       "require": "./dist/webcodecs.cjs"
+    },
+    "./export": {
+      "types": "./dist/export.d.ts",
+      "import": "./dist/export.js",
+      "require": "./dist/export.cjs"
     }
   },
   "files": [

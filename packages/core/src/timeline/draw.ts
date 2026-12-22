@@ -25,6 +25,7 @@ import {
   uncoveredIntervals,
 } from "./layout.js";
 import { projectFps } from "../model.js";
+import type { Waveforms } from "../ui/waveforms.js";
 
 export interface DrawStyle {
   bg: string;
@@ -42,6 +43,7 @@ export interface DrawStyle {
 
 export interface DrawState {
   project: Project;
+  waveforms: Waveforms;
   pxPerSec: number;
   scrollLeft: number;
   scrollTop: number;
@@ -457,6 +459,11 @@ function drawRuler(
   }
 }
 
+/** Audio clips read as a different kind of thing from video clips. */
+const AUDIO_CLIP_TOP = "rgba(20, 150, 130, 0.85)";
+const AUDIO_CLIP_BOTTOM = "rgba(14, 116, 104, 0.8)";
+const AUDIO_LABEL_HEIGHT = 18;
+
 // ---- tracks + clips -------------------------------------------------------
 
 function drawTracks(
@@ -566,10 +573,15 @@ function drawClipAt(
   // Body fill — brand gradient by default. `warn` (drop would
   // auto-create a new track) tints toward a soft amber rather than
   // the previous loud red/orange.
+  const src = sources.find((s) => s.id === clip.sourceId);
+  const isAudio = src?.kind === "audio";
   const grad = ctx.createLinearGradient(0, y, 0, y + h);
   if (warn) {
     grad.addColorStop(0, "rgba(250, 175, 70, 0.7)");
     grad.addColorStop(1, "rgba(240, 145, 50, 0.62)");
+  } else if (isAudio) {
+    grad.addColorStop(0, AUDIO_CLIP_TOP);
+    grad.addColorStop(1, AUDIO_CLIP_BOTTOM);
   } else {
     grad.addColorStop(0, withAlpha(style.brand, 0.8));
     grad.addColorStop(1, withAlpha(style.brandTo, 0.7));
@@ -586,7 +598,23 @@ function drawClipAt(
   roundRect(ctx, startX, y, widthPx, h, 6);
   ctx.clip();
   ctx.translate(startX, y);
-  thumbs.paintStrip(ctx, clip.sourceId, clip.in, clip.out, widthPx, h);
+  if (isAudio) {
+    // Waveform sits below the filename label.
+    ctx.translate(0, AUDIO_LABEL_HEIGHT);
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    state.waveforms.paint(
+      ctx,
+      clip.sourceId,
+      clip.in,
+      clip.out,
+      widthPx,
+      h - AUDIO_LABEL_HEIGHT - 4,
+      baseX - startX,
+      state.viewportWidth - startX,
+    );
+  } else {
+    thumbs.paintStrip(ctx, clip.sourceId, clip.in, clip.out, widthPx, h);
+  }
   ctx.restore();
 
   // Inner highlight (1px white inset).
@@ -597,7 +625,6 @@ function drawClipAt(
 
   // Label — decoded filename (or locale fallback), truncated to the
   // clip body so long names never bleed onto the neighbouring clip.
-  const src = sources.find((s) => s.id === clip.sourceId);
   const label = clipDisplayLabel(src, state.locale);
   ctx.font = "11px system-ui, -apple-system, sans-serif";
   const maxLabelW = widthPx - 14;
@@ -742,7 +769,11 @@ function drawHeaders(
       t.kind === "video"
         ? state.locale.videoTrackLabel
         : state.locale.audioTrackLabel;
-    const label = formatLabel(template, { n: i + 1 });
+    // Number within the kind: "Video 1, Video 2, Audio 1".
+    const n = state.project.tracks
+      .slice(0, i + 1)
+      .filter((x) => x.kind === t.kind).length;
+    const label = formatLabel(template, { n });
     ctx.fillText(label, 12, y + TRACK_HEIGHT / 2);
 
     // Delete-track button — × icon at the right edge. Only painted

@@ -549,9 +549,10 @@ The script is idempotent — already-published versions are skipped, so a re-run
 - [x] 3-column preview layout + `panelLeft`/`panelRight` host slots (CapCut-desktop posture)
 - [x] Frame-aware timeline ruler — seconds first, frame sub-ticks at high zoom (`rulerMinTickPx` knob)
 - [x] Backend upload endpoint + HTTP Range support (QuickTime `.mov` with trailing moov streams correctly)
+- [x] Browser export (`@iplex/aicut-react/export`) — multi-track MP4 via WebCodecs, no backend
 - [ ] Go backend parity with TS multi-track compositor
 - [ ] Speed adjustment (timeline already reserves the slot)
-- [ ] Audio track rendering + waveform thumbnails
+- [x] Audio track rendering + waveform thumbnails
 - [ ] WebCodecs engine: multi-track compositing + transitions
 - [ ] Lighting → relighting backend reference
 - [ ] Hosted demo site

@@ -1079,8 +1079,7 @@ export class Editor implements EditorApi {
 
   addTrack(kind: Track["kind"]): Track {
     this.pushHistory();
-    const t: Track = { id: createId("track"), kind, clips: [] };
-    this.project.tracks.push(t);
+    const t = this.appendTrack({ kind });
     this.afterMutation();
     return t;
   }
@@ -1117,15 +1116,14 @@ export class Editor implements EditorApi {
     const candidates: Track[] = [];
     const seen = new Set<string>();
     const push = (t: Track | undefined) => {
-      if (!t || seen.has(t.id)) return;
+      // A clip can only live on a track of its own kind.
+      if (!t || t.kind !== fromTrack.kind || seen.has(t.id)) return;
       seen.add(t.id);
       candidates.push(t);
     };
     push(intended);
     push(fromTrack);
-    for (const t of this.project.tracks) {
-      if (t.kind === fromTrack.kind) push(t);
-    }
+    for (const t of this.project.tracks) push(t);
     for (const c of candidates) {
       if (!wouldOverlap(c, clipId, nextStart, nextEnd)) {
         const idx = this.project.tracks.indexOf(c);
@@ -1193,15 +1191,14 @@ export class Editor implements EditorApi {
     const candidates: Track[] = [];
     const seen = new Set<string>();
     const push = (t: Track | undefined) => {
-      if (!t || seen.has(t.id)) return;
+      // A clip can only live on a track of its own kind.
+      if (!t || t.kind !== fromTrack.kind || seen.has(t.id)) return;
       seen.add(t.id);
       candidates.push(t);
     };
     push(intended);
     push(fromTrack);
-    for (const t of this.project.tracks) {
-      if (t.kind === fromTrack.kind) push(t);
-    }
+    for (const t of this.project.tracks) push(t);
 
     let targetTrack: Track | null = null;
     for (const c of candidates) {
@@ -1272,10 +1269,10 @@ export class Editor implements EditorApi {
     this.pushHistory();
     this.project.sources.push(src);
     const append = opts.appendClip !== false;
-    if (append && src.kind === "video") {
+    if (append) {
       const track =
-        this.project.tracks.find((t) => t.kind === "video") ??
-        this.appendTrack({ kind: "video" });
+        this.project.tracks.find((t) => t.kind === src.kind) ??
+        this.appendTrack({ kind: src.kind });
       const start = trackEnd(track);
       track.clips.push({
         id: createId("clip"),
@@ -1311,7 +1308,7 @@ export class Editor implements EditorApi {
   /**
    * Restore the "fresh import" state: same media library, single
    * default video track, one full-length clip per video source laid
-   * end-to-end. This mirrors the initial layout a host would get
+   * end-to-end (audio sources likewise, on one audio track). This mirrors the initial layout a host would get
    * after dropping their videos in, so "reset" feels like "start
    * over without re-importing" rather than "wipe everything".
    *
@@ -1321,26 +1318,28 @@ export class Editor implements EditorApi {
    */
   reset(): void {
     const sources = this.project.sources.map((s) => ({ ...s }));
-    const trackId = createId("track");
-    const clips: Clip[] = [];
-    let start = 0;
-    for (const src of sources) {
-      if (src.kind !== "video") continue;
-      const dur = src.duration;
-      if (!dur || dur <= 0) continue;
-      clips.push({
-        id: createId("clip"),
-        sourceId: src.id,
-        in: 0,
-        out: dur,
-        start,
-      });
-      start += dur;
-    }
+    const layOut = (kind: Track["kind"]): Track => {
+      const clips: Clip[] = [];
+      let start = 0;
+      for (const src of sources) {
+        const dur = src.duration;
+        if (src.kind !== kind || !dur || dur <= 0) continue;
+        clips.push({
+          id: createId("clip"),
+          sourceId: src.id,
+          in: 0,
+          out: dur,
+          start,
+        });
+        start += dur;
+      }
+      return { id: createId("track"), kind, clips };
+    };
+    const audio = layOut("audio");
     this.setProject({
       version: 1,
       sources,
-      tracks: [{ id: trackId, kind: "video", clips }],
+      tracks: [layOut("video"), ...(audio.clips.length > 0 ? [audio] : [])],
     });
   }
 
@@ -1675,7 +1674,7 @@ export class Editor implements EditorApi {
   ): string | null {
     const trk = findTrackOfClip(this.project, clipId);
     const cl = trk?.clips.find((c) => c.id === clipId);
-    if (!trk || !cl) return null;
+    if (!trk || !cl || trk.kind === "audio") return null;
     const duration = clipDuration(cl);
     const playheadLocal = this.engine.getTime() - cl.start;
     const rawTime = opts.time ?? playheadLocal;
@@ -1829,7 +1828,7 @@ export class Editor implements EditorApi {
   ): boolean {
     const trk = findTrackOfClip(this.project, clipId);
     const cl = trk?.clips.find((c) => c.id === clipId);
-    if (!trk || !cl) return false;
+    if (!trk || !cl || trk.kind === "audio") return false;
     const duration = clipDuration(cl);
     const playheadLocal = this.engine.getTime() - cl.start;
     const time = Math.max(0, Math.min(duration, Math.round(playheadLocal)));
@@ -1936,7 +1935,7 @@ export class Editor implements EditorApi {
     if (!clipId) return false;
     const trk = findTrackOfClip(this.project, clipId);
     const cl = trk?.clips.find((c) => c.id === clipId);
-    if (!trk || !cl) return false;
+    if (!trk || !cl || trk.kind === "audio") return false;
     const localMs = this.engine.getTime() - cl.start;
     const duration = clipDuration(cl);
     if (localMs < 0 || localMs > duration) return false;
@@ -2120,7 +2119,13 @@ export class Editor implements EditorApi {
 
   private appendTrack(opts: { kind: Track["kind"] }): Track {
     const t: Track = { id: createId("track"), kind: opts.kind, clips: [] };
-    this.project.tracks.push(t);
+    // Audio rows stay grouped below the video rows.
+    const firstAudio = this.project.tracks.findIndex((x) => x.kind === "audio");
+    if (opts.kind === "video" && firstAudio >= 0) {
+      this.project.tracks.splice(firstAudio, 0, t);
+    } else {
+      this.project.tracks.push(t);
+    }
     return t;
   }
 
