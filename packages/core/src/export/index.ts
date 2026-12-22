@@ -20,6 +20,7 @@ import { createLimiter } from "./limiter.js";
 import { FrameReader, MediaPool, SoundReader } from "./media.js";
 import {
   audibleSegments,
+  firstFrameOf,
   videoTracks,
   visibleClips,
   type AudioSegment,
@@ -31,6 +32,10 @@ const CHUNK_SEC = 1;
 /** Timestamps in files are rounded to their time base; looking this far
  *  ahead keeps a frame that starts "now" from being read as the last one. */
 const FRAME_EPSILON_SEC = 0.001;
+/** Clips (and sound segments) opened before they are needed. Opening a
+ *  remote file takes several round trips, so doing it at the cut stalls the
+ *  export; the count also bounds how many files are open at once. */
+const LOOKAHEAD = 3;
 
 export interface ExportOptions {
   /** Output size. Defaults to `project.output`, then the first clip's own
@@ -97,6 +102,9 @@ export async function exportProject(
   let output: Output | null = null;
   const picture = new Picture(pool, project, fps);
   const sound = new Sound(pool, project);
+  // Don't leave a cancel waiting on the network.
+  const cancel = (): void => pool.destroy();
+  signal?.addEventListener("abort", cancel, { once: true });
 
   try {
     const { width, height } = await outputSize(project, pool, opts);
@@ -148,22 +156,31 @@ export async function exportProject(
     };
   } catch (err) {
     if (output && output.state !== "finalized") await output.cancel();
+    signal?.throwIfAborted();
     throw err;
   } finally {
-    await Promise.allSettled([picture.close(), sound.close()]);
+    signal?.removeEventListener("abort", cancel);
+    // Files first: that cancels reads still in flight for upcoming clips,
+    // which the readers would otherwise wait for.
     pool.destroy();
+    await Promise.allSettled([picture.close(), sound.close()]);
   }
 }
 
 /** Composites the visible clips of each output frame. */
 class Picture {
   private readers = new Map<string, { clip: Clip; reader: Promise<FrameReader> }>();
+  private byStart: Clip[];
 
   constructor(
     private pool: MediaPool,
     private project: Project,
     private fps: number,
-  ) {}
+  ) {
+    this.byStart = videoTracks(project)
+      .flatMap((t) => t.clips)
+      .sort((a, b) => a.start - b.start);
+  }
 
   async paint(
     ctx: OffscreenCanvasRenderingContext2D,
@@ -172,9 +189,14 @@ class Picture {
     const { width, height } = ctx.canvas;
     const timeMs = (frame / this.fps) * 1000;
     const clips = visibleClips(this.project, timeMs);
-    await this.closeExcept(clips);
+    const upcoming = this.byStart
+      .filter((c) => c.start > timeMs)
+      .slice(0, LOOKAHEAD);
+    await this.closeExcept([...clips, ...upcoming]);
+    const current = clips.map((clip) => this.reader(clip));
+    for (const clip of upcoming) this.reader(clip);
     const samples = await Promise.all(
-      clips.map(async (clip) => (await this.reader(clip, frame)).next()),
+      current.map(async (reader) => (await reader).next()),
     );
 
     ctx.fillStyle = "#000";
@@ -205,11 +227,11 @@ class Picture {
     return this.closeExcept([]);
   }
 
-  private reader(clip: Clip, frame: number): Promise<FrameReader> {
+  private reader(clip: Clip): Promise<FrameReader> {
     let entry = this.readers.get(clip.id);
     if (!entry) {
       const offsets: number[] = [];
-      for (let f = frame; (f / this.fps) * 1000 < clipEnd(clip); f++) {
+      for (let f = firstFrameOf(clip, this.fps); (f / this.fps) * 1000 < clipEnd(clip); f++) {
         const local = (clip.in - clip.start) / 1000 + f / this.fps;
         offsets.push(local + FRAME_EPSILON_SEC);
       }
@@ -217,6 +239,8 @@ class Picture {
         clip,
         reader: FrameReader.create(this.pool, clip.sourceId, offsets),
       };
+      // Reported when the clip is reached, not while it is only upcoming.
+      entry.reader.catch(() => {});
       this.readers.set(clip.id, entry);
     }
     return entry.reader;
@@ -257,6 +281,8 @@ class Sound {
     const start = Math.round(from * SAMPLE_RATE);
     const length = Math.max(1, Math.round(to * SAMPLE_RATE) - start);
     const ctx = new OfflineAudioContext(2, length, SAMPLE_RATE);
+    const upcoming = this.segments.filter((s) => s.from / 1000 >= to);
+    for (const segment of upcoming.slice(0, LOOKAHEAD)) this.reader(segment);
     for (const segment of this.segments) {
       const a = Math.max(from, segment.from / 1000);
       const b = Math.min(to, segment.to / 1000);
@@ -290,6 +316,7 @@ class Sound {
         (clip.in + from - clip.start) / 1000,
         (clip.in + to - clip.start) / 1000,
       );
+      reader.catch(() => {});
       this.readers.set(segment, reader);
     }
     return reader;

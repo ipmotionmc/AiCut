@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Clip, Project } from "../types.js";
 import { createLimiter } from "./limiter.js";
-import { audibleSegments, visibleClips } from "./plan.js";
+import { audibleSegments, firstFrameOf, visibleClips } from "./plan.js";
 
 const clip = (id: string, start: number, length: number): Clip => ({
   id, sourceId: id, in: 0, out: length, start,
@@ -57,4 +57,16 @@ describe("createLimiter", () => {
     limit([loud]);
     expect(Math.max(...loud)).toBeLessThanOrEqual(0.9501);
   });
+});
+
+it("firstFrameOf agrees with visibleClips at every frame rate", () => {
+  for (const fps of [23.976, 24, 25, 29.97, 30, 60]) {
+    for (const start of [0, 1, 33, 34, 100, 1001, 2500, 7333, 41_000]) {
+      const c = clip("c", start, 500);
+      const p = project(["video", [c]]);
+      const f = firstFrameOf(c, fps);
+      expect(visibleClips(p, (f / fps) * 1000)).toEqual([c]);
+      if (f > 0) expect(visibleClips(p, ((f - 1) / fps) * 1000)).toEqual([]);
+    }
+  }
 });
