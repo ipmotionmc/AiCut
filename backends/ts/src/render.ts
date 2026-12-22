@@ -72,9 +72,9 @@ export interface ProgressEvent {
  * FIRST track in `project.tracks` reads as the top layer (matches the
  * frontend's z-order: panel row 0 = top).
  *
- * Audio: only the topmost video track's clips contribute audio (the
- * editor's PiP policy — lower tracks mute). Multiple clips on the
- * top track are trim+delayed and `amix`ed.
+ * Audio: the topmost video track's own sound (the editor's PiP policy —
+ * lower video tracks mute) plus every clip on every audio track, each
+ * trim+delayed and `amix`ed.
  */
 export async function renderProject(
   project: Project,
@@ -98,10 +98,14 @@ export async function renderProject(
       throw new Error("Project has no video clips to export");
     }
 
-    // Flat list of every video clip in the project, paired with the
+    const audioTracks = project.tracks.filter(
+      (t) => t.kind === "audio" && t.clips.length > 0,
+    );
+
+    // Flat list of every clip in the project, paired with the
     // input index of its source. Source indices are shared across
     // clips so each unique source is opened exactly once.
-    const allClips = videoTracks.flatMap((track, ti) =>
+    const allClips = [...videoTracks, ...audioTracks].flatMap((track, ti) =>
       track.clips.map((clip) => ({ track, trackIndex: ti, clip })),
     );
 
@@ -188,6 +192,7 @@ export async function renderProject(
 
     const { fc, audioOut } = buildTimelineFilterComplex({
       videoTracks,
+      audioTracks,
       inputIndex,
       sourceHasAudio,
       topTrackIndex,
@@ -274,6 +279,7 @@ export async function renderProject(
 
 interface BuildArgs {
   videoTracks: Track[];
+  audioTracks: Track[];
   inputIndex: Map<string, number>;
   /** sourceId → has-audio-track. Drives which clips contribute audio. */
   sourceHasAudio: Map<string, boolean>;
@@ -296,7 +302,7 @@ interface BuildArgs {
  *      track-order (bottom track first → last track on top), with
  *      `enable='between(t,start,end)'` so a clip only paints during
  *      its window. Pan offsets feed the `overlay=x:y` expression.
- *   4. Audio: trim + delay each clip on the top track and `amix`
+ *   4. Audio: trim + delay each top-track and audio-track clip and `amix`
  *      them. Optional `?` on stream specifiers tolerates audio-less
  *      sources (libavformat 4.4+).
  */
@@ -433,31 +439,28 @@ function buildTimelineFilterComplex(a: BuildArgs): {
   //     down to half-pixel motion at output resolution.
   parts.push(`[vfull]scale=${ow}:${oh}:flags=lanczos[vout]`);
 
-  // 5. Audio: only the top track contributes per the editor's PiP
-  //    policy. Each clip's audio is trimmed, rebased, and delayed to
+  // 5. Audio: the top video track (per the editor's PiP policy) plus
+  //    every audio track. Each clip's audio is trimmed, rebased, and delayed to
   //    its timeline `start`; multiple clips amix together. Sources
   //    without an audio stream are skipped — see probeHasAudio.
   const topTrack = a.videoTracks[a.topTrackIndex];
   const audioLabels: string[] = [];
-  if (topTrack) {
-    let ai = 0;
-    for (const clip of [...topTrack.clips].sort(
-      (c1, c2) => c1.start - c2.start,
-    )) {
-      if (!a.sourceHasAudio.get(clip.sourceId)) continue;
-      const inputIdx = a.inputIndex.get(clip.sourceId)!;
-      const inSec = clip.in / 1000;
-      const outSec = clip.out / 1000;
-      const startMs = Math.round(clip.start);
-      // atrim crops audio to [in, out]; asetpts rebases to 0; adelay
-      // shifts to clip.start in ms. `all=1` is required for multi-
-      // channel sources or only the first channel gets delayed.
-      parts.push(
-        `[${inputIdx}:a]atrim=${fmt(inSec)}:${fmt(outSec)},asetpts=PTS-STARTPTS,adelay=${startMs}|${startMs}:all=1[a${ai}]`,
-      );
-      audioLabels.push(`a${ai}`);
-      ai += 1;
-    }
+  const audibleClips = [...(topTrack ? [topTrack] : []), ...a.audioTracks]
+    .flatMap((t) => t.clips)
+    .filter((c) => a.sourceHasAudio.get(c.sourceId))
+    .sort((c1, c2) => c1.start - c2.start);
+  for (const [ai, clip] of audibleClips.entries()) {
+    const inputIdx = a.inputIndex.get(clip.sourceId)!;
+    const inSec = clip.in / 1000;
+    const outSec = clip.out / 1000;
+    const startMs = Math.round(clip.start);
+    // atrim crops audio to [in, out]; asetpts rebases to 0; adelay
+    // shifts to clip.start in ms. `all=1` is required for multi-
+    // channel sources or only the first channel gets delayed.
+    parts.push(
+      `[${inputIdx}:a]atrim=${fmt(inSec)}:${fmt(outSec)},asetpts=PTS-STARTPTS,adelay=${startMs}|${startMs}:all=1[a${ai}]`,
+    );
+    audioLabels.push(`a${ai}`);
   }
 
   let audioOut: string | null = null;
@@ -466,8 +469,12 @@ function buildTimelineFilterComplex(a: BuildArgs): {
     audioOut = "[aout]";
   } else if (audioLabels.length > 1) {
     const inputs = audioLabels.map((l) => `[${l}]`).join("");
+    // Stacked tracks can sum past full scale; catch the peaks instead of
+    // letting them clip. `level=0` turns off the auto make-up gain.
+    const limiter =
+      a.audioTracks.length > 0 ? ",alimiter=limit=0.95:level=0" : "";
     parts.push(
-      `${inputs}amix=inputs=${audioLabels.length}:duration=longest:normalize=0[aout]`,
+      `${inputs}amix=inputs=${audioLabels.length}:duration=longest:normalize=0${limiter}[aout]`,
     );
     audioOut = "[aout]";
   }

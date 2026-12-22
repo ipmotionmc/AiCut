@@ -1,5 +1,6 @@
 import { getEffectiveTransform } from "../keyframes/index.js";
 import type { Clip, Ms, Project } from "../types.js";
+import { AudioTrackPlayer, hasAudioAt } from "./audio-tracks.js";
 import type {
   PlaybackEngine,
   PlaybackEngineFactory,
@@ -32,7 +33,8 @@ export interface CanvasCompositorEngineOptions extends PlaybackEngineOptions {
  * Multi-track / PiP: `setPictureInPictureEnabled(true)` flips the
  * paint loop into multi-clip composite mode — every video track's
  * currently-active clip draws in reverse track order so track 0 ends
- * up on top. Audio: track 0 stays unmuted, lower tracks mute.
+ * up on top. Audio: track 0 stays unmuted, lower video tracks mute;
+ * `kind: "audio"` tracks all play on top (see `AudioTrackPlayer`).
  *
  * Limits: same-source same-time tie still goes to a single decoder
  * (one `<video>` per source). Seek snaps to the browser's keyframe
@@ -48,6 +50,7 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   private badge: HTMLDivElement | null = null;
   private videos = new Map<string, HTMLVideoElement>();
   private project: Project;
+  private audio: AudioTrackPlayer;
   /** trackId → active clipId on that track. Top track's clip is the
    *  "primary" — drives output canvas + audio + overlay rects. */
   private activeByTrack = new Map<string, string>();
@@ -86,6 +89,10 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   constructor(opts: CanvasCompositorEngineOptions) {
     this.host = opts.host;
     this.project = opts.project;
+    this.audio = new AudioTrackPlayer(opts.project, {
+      onError: (err) => this.onError?.(err),
+      onSourceMetadata: (id, ms) => this.onSourceMetadata?.(id, ms),
+    });
 
     this.mount = document.createElement("div");
     this.mount.className = "aicut-preview aicut-preview--canvas";
@@ -147,7 +154,9 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   setProject(next: Project): void {
     this.project = next;
     this.syncSources();
+    this.audio.setProject(next);
     this.refreshActive();
+    this.audio.sync(this.timeMs, this.playing);
   }
 
   setPictureInPictureEnabled(enabled: boolean): void {
@@ -159,7 +168,10 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   play(): void {
     if (this.playing) return;
     if (this.totalDuration() <= 0) return;
-    if (this.activeByTrack.size === 0) {
+    if (
+      this.activeByTrack.size === 0 &&
+      !hasAudioAt(this.project, this.timeMs)
+    ) {
       const next = this.nextClipAfterTime(this.timeMs);
       if (!next) return;
       this.timeMs = next.start;
@@ -167,6 +179,8 @@ export class CanvasCompositorEngine implements PlaybackEngine {
     }
     this.playAllActive();
     this.playing = true;
+    // Synchronous so the element starts inside the user's gesture.
+    this.audio.sync(this.timeMs, true, true);
     this.lastFrameTs = performance.now();
   }
 
@@ -174,6 +188,7 @@ export class CanvasCompositorEngine implements PlaybackEngine {
     if (!this.playing) return;
     this.playing = false;
     this.pauseAllActive();
+    this.audio.sync(this.timeMs, false);
   }
 
   isPlaying(): boolean {
@@ -193,10 +208,12 @@ export class CanvasCompositorEngine implements PlaybackEngine {
     const clamped = Math.max(0, Math.min(timeMs, total));
     this.timeMs = clamped;
     this.refreshActive();
+    this.audio.sync(clamped, this.playing, true);
     this.onTimeUpdate?.(clamped);
   }
 
   destroy(): void {
+    this.audio.destroy();
     this.stopTickLoop();
     for (const v of this.videos.values()) {
       v.pause();
@@ -406,7 +423,6 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   private nextClipAfterTime(timeMs: Ms): Clip | null {
     let best: Clip | null = null;
     for (const t of this.project.tracks) {
-      if (t.kind !== "video") continue;
       for (const c of t.clips) {
         if (c.start >= timeMs && (!best || c.start < best.start)) best = c;
       }
@@ -417,7 +433,6 @@ export class CanvasCompositorEngine implements PlaybackEngine {
   private totalDuration(): Ms {
     let max = 0;
     for (const t of this.project.tracks) {
-      if (t.kind !== "video") continue;
       for (const c of t.clips) {
         const e = c.start + (c.out - c.in);
         if (e > max) max = e;
@@ -492,7 +507,10 @@ export class CanvasCompositorEngine implements PlaybackEngine {
     if (changed) this.refreshActive();
     // Out of footage on every track? Skip ahead to the next clip
     // start or end playback.
-    if (this.activeByTrack.size === 0) {
+    if (
+      this.activeByTrack.size === 0 &&
+      !hasAudioAt(this.project, this.timeMs)
+    ) {
       const nextStart = this.nextClipAfterTime(this.timeMs);
       if (nextStart) {
         this.timeMs = nextStart.start;
@@ -503,6 +521,7 @@ export class CanvasCompositorEngine implements PlaybackEngine {
         return;
       }
     }
+    this.audio.sync(this.timeMs, true);
     this.onTimeUpdate?.(this.timeMs);
   }
 

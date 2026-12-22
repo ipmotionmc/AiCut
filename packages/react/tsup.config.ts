@@ -6,6 +6,7 @@ export default defineConfig({
     "src/lighting.ts",
     "src/lighting-v3.ts",
     "src/webcodecs.ts",
+    "src/export.ts",
   ],
   format: ["esm", "cjs"],
   dts: true,
@@ -22,5 +23,6 @@ export default defineConfig({
     "@iplex/aicut-core/lighting",
     "@iplex/aicut-core/lighting-v3",
     "@iplex/aicut-core/webcodecs",
+    "@iplex/aicut-core/export",
   ],
 });
