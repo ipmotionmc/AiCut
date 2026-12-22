@@ -1,5 +1,12 @@
 # @iplex/aicut-react
 
+## 0.9.1
+
+### Patch Changes
+
+- 5b6d0b8: The `Timeline` primitive now follows the provider's locale. Track names, "+ New track" and the clip menu were always English.
+  - @iplex/aicut-core@0.9.1
+
 ## 0.9.0
 
 ### Minor Changes
